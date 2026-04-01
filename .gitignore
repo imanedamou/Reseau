@@ -1,0 +1,42 @@
+# ===== ENV (IMPORTANT) =====
+.env
+*.env
+back/.env
+front/.env
+
+# ===== NODE =====
+node_modules/
+back/node_modules/
+front/node_modules/
+
+# ===== BUILD =====
+dist/
+dist-ssr/
+
+# ===== LOGS =====
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# ===== LOCAL =====
+*.local
+
+# ===== IDE =====
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# ===== OS =====
+.DS_Store
+Thumbs.db
+
+# ===== OTHER =====
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
