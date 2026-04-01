@@ -5,22 +5,34 @@ const cors = require('cors');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const db = require('./database');
+const crypto = require('crypto');
 require('dotenv').config();
 
 const app = express();
 const server = http.createServer(app);
 const io = socketIo(server, {
   cors: {
-    origin: "http://localhost:3000",
-    methods: ["GET", "POST"]
+    origin: ["http://localhost:3000", "http://localhost:5173"],
+    methods: ["GET", "POST"],
+    credentials: true
   }
 });
 
-app.use(cors());
+// Configure Express CORS
+app.use(cors({
+  origin: ["http://localhost:3000", "http://localhost:5173"],
+  credentials: true
+}));
 app.use(express.json());
 
 const JWT_SECRET = process.env.JWT_SECRET;
 const onlineUsers = new Map();
+const sessionKeys = new Map(); // Stocker les clés de session par paire d'utilisateurs
+
+// Fonction pour générer une clé de session aléatoire
+const generateSessionKey = () => {
+  return crypto.randomBytes(32).toString('hex'); // 256 bits
+};
 
 // Authentication middleware
 const auth = (req, res, next) => {
@@ -209,7 +221,6 @@ app.get('/api/conversations', auth, async (req, res) => {
     
     res.json(rows);
   } catch (error) {
-    // If no conversations yet, return empty array
     if (error.message.includes('messages')) {
       res.json([]);
     } else {
@@ -261,14 +272,56 @@ io.on('connection', (socket) => {
   onlineUsers.set(socket.userId, { socketId: socket.id, username: socket.username });
   
   io.emit('online-users', Array.from(onlineUsers.values()));
-  
+
+  // Gestion de l'échange de clés pour le chiffrement
+  socket.on('initiate-encryption', async (data) => {
+    const { receiverId, publicKey } = data;
+    const receiver = onlineUsers.get(receiverId);
+    
+    if (receiver) {
+      // Générer une clé de session
+      const sessionKey = generateSessionKey();
+      const keyId = `${Math.min(socket.userId, receiverId)}-${Math.max(socket.userId, receiverId)}`;
+      sessionKeys.set(keyId, sessionKey);
+      
+      // Envoyer la clé au destinataire (dans un cas réel, on utiliserait RSA ici)
+      io.to(receiver.socketId).emit('encryption-key', {
+        senderId: socket.userId,
+        key: sessionKey,
+        keyId
+      });
+      
+      // Confirmer au sender que la clé est prête
+      socket.emit('encryption-ready', { success: true, keyId });
+    } else {
+      socket.emit('encryption-error', { error: 'User not online' });
+    }
+  });
+
+  // Demander la clé de session
+  socket.on('request-session-key', (data) => {
+    const { senderId } = data;
+    const keyId = `${Math.min(socket.userId, senderId)}-${Math.max(socket.userId, senderId)}`;
+    const sessionKey = sessionKeys.get(keyId);
+    
+    if (sessionKey) {
+      socket.emit('session-key', {
+        key: sessionKey,
+        keyId
+      });
+    } else {
+      socket.emit('session-key-error', { error: 'No session key found' });
+    }
+  });
+
+  // Envoi de message (modifié pour supporter le chiffrement)
   socket.on('private-message', async (data) => {
-    const { receiverId, message } = data;
+    const { receiverId, message, isEncrypted } = data;
     
     try {
       const [result] = await db.query(
-        'INSERT INTO messages (sender_id, receiver_id, message) VALUES (?, ?, ?)',
-        [socket.userId, receiverId, message]
+        'INSERT INTO messages (sender_id, receiver_id, message, is_encrypted) VALUES (?, ?, ?, ?)',
+        [socket.userId, receiverId, message, isEncrypted ? 1 : 0]
       );
       
       const [rows] = await db.query('SELECT * FROM messages WHERE id = ?', [result.insertId]);
@@ -282,6 +335,7 @@ io.on('connection', (socket) => {
       socket.emit('message-sent', messageData);
     } catch (error) {
       console.error('Error saving message:', error);
+      socket.emit('message-error', { error: 'Failed to send message' });
     }
   });
   

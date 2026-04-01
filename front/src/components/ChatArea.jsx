@@ -1,12 +1,39 @@
 import React, { useState, useEffect, useRef } from 'react';
+import CryptoJS from 'crypto-js';
+
+// Fonctions de chiffrement/déchiffrement
+const encryptMessage = (message, secretKey) => {
+  try {
+    const encrypted = CryptoJS.AES.encrypt(message, secretKey).toString();
+    return encrypted;
+  } catch (error) {
+    console.error('Encryption error:', error);
+    return null;
+  }
+};
+
+const decryptMessage = (encryptedMessage, secretKey) => {
+  try {
+    const bytes = CryptoJS.AES.decrypt(encryptedMessage, secretKey);
+    const decrypted = bytes.toString(CryptoJS.enc.Utf8);
+    return decrypted;
+  } catch (error) {
+    console.error('Decryption error:', error);
+    return null;
+  }
+};
 
 function ChatArea({ user, selectedUser, socket, onClose, onMessageSent }) {
   const [messages, setMessages] = useState([]);
   const [newMessage, setNewMessage] = useState('');
   const [typing, setTyping] = useState(false);
   const [otherUserTyping, setOtherUserTyping] = useState(false);
+  const [encryptMode, setEncryptMode] = useState(false); // Mode chiffrement
   const messagesEndRef = useRef(null);
   const typingTimeoutRef = useRef(null);
+  
+  // Clé secrète pour le chiffrement (dans un vrai projet, à échanger sécurisé)
+  const SECRET_KEY = 'ma-clé-secrète-pour-le-chiffrement-2024';
 
   useEffect(() => {
     loadMessages();
@@ -21,7 +48,13 @@ function ChatArea({ user, selectedUser, socket, onClose, onMessageSent }) {
 
     socket.on('message-sent', (message) => {
       if (message.receiver_id === selectedUser.id || message.sender_id === selectedUser.id) {
-        setMessages(prev => [...prev, message]);
+        // Déchiffrer le message si nécessaire
+        let finalMessage = { ...message };
+        if (message.is_encrypted) {
+          const decrypted = decryptMessage(message.message, SECRET_KEY);
+          finalMessage.message = decrypted || '[Message chiffré - impossible à déchiffrer]';
+        }
+        setMessages(prev => [...prev, finalMessage]);
         onMessageSent();
       }
     });
@@ -52,7 +85,17 @@ function ChatArea({ user, selectedUser, socket, onClose, onMessageSent }) {
         headers: { 'Authorization': `Bearer ${token}` }
       });
       const data = await response.json();
-      setMessages(data);
+      
+      // Déchiffrer les messages chiffrés
+      const decryptedMessages = data.map(msg => {
+        if (msg.is_encrypted) {
+          const decrypted = decryptMessage(msg.message, SECRET_KEY);
+          return { ...msg, message: decrypted || '[Message chiffré]' };
+        }
+        return msg;
+      });
+      
+      setMessages(decryptedMessages);
     } catch (error) {
       console.error('Error loading messages:', error);
     }
@@ -66,9 +109,24 @@ function ChatArea({ user, selectedUser, socket, onClose, onMessageSent }) {
     e.preventDefault();
     if (!newMessage.trim() || !socket) return;
 
+    let finalMessage = newMessage;
+    let isEncrypted = false;
+
+    // Chiffrer le message si le mode est activé
+    if (encryptMode) {
+      finalMessage = encryptMessage(newMessage, SECRET_KEY);
+      if (finalMessage) {
+        isEncrypted = true;
+      } else {
+        alert('Erreur de chiffrement');
+        return;
+      }
+    }
+
     socket.emit('private-message', {
       receiverId: selectedUser.id,
-      message: newMessage
+      message: finalMessage,
+      isEncrypted: isEncrypted
     });
 
     setNewMessage('');
@@ -104,9 +162,24 @@ function ChatArea({ user, selectedUser, socket, onClose, onMessageSent }) {
           <img src={selectedUser.avatar} alt={selectedUser.username} className="avatar" />
           <div>
             <h3>{selectedUser.username}</h3>
+            {encryptMode && (
+              <span className="encryption-badge">🔒 Chiffré</span>
+            )}
           </div>
         </div>
-        <button onClick={onClose} className="close-chat-btn">×</button>
+        
+        <div className="header-buttons">
+          {/* Bouton pour activer/désactiver le chiffrement */}
+          <button 
+            onClick={() => setEncryptMode(!encryptMode)} 
+            className={`encrypt-toggle ${encryptMode ? 'active' : ''}`}
+            title={encryptMode ? "Désactiver le chiffrement" : "Activer le chiffrement"}
+          >
+            {encryptMode ? '🔒' : '🔓'}
+          </button>
+          
+          <button onClick={onClose} className="close-chat-btn">×</button>
+        </div>
       </div>
 
       <div className="chat-messages">
@@ -115,7 +188,12 @@ function ChatArea({ user, selectedUser, socket, onClose, onMessageSent }) {
             key={idx}
             className={`message ${msg.sender_id === user.id ? 'sent' : 'received'}`}
           >
-            <div className="message-text">{msg.message}</div>
+            <div className="message-text">
+              {msg.message}
+              {msg.is_encrypted && (
+                <span className="encrypted-badge" title="Message chiffré">🔒</span>
+              )}
+            </div>
             <div className="message-time">
               {new Date(msg.created_at).toLocaleTimeString()}
             </div>
@@ -132,7 +210,7 @@ function ChatArea({ user, selectedUser, socket, onClose, onMessageSent }) {
       <form className="chat-input-form" onSubmit={handleSendMessage}>
         <input
           type="text"
-          placeholder="Type a message..."
+          placeholder={encryptMode ? "✏️ Message chiffré..." : "✏️ Message clair..."}
           value={newMessage}
           onChange={(e) => {
             setNewMessage(e.target.value);
